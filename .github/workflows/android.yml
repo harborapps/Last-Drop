@@ -76,7 +76,7 @@ jobs:
         run: |
           tag="v$VERSION_NAME"
           # LastDrop.apk is the same file under a fixed name, so
-          # https://github.com/jbecher728/Last-Drop/releases/latest/download/LastDrop.apk always gets the newest.
+          # https://github.com/harborapps/Last-Drop/releases/latest/download/LastDrop.apk always gets the newest.
           cp "LastDrop-$VERSION_NAME.apk" LastDrop.apk
           gh release create "$tag" "LastDrop-$VERSION_NAME.apk" LastDrop.apk \
             --latest \
