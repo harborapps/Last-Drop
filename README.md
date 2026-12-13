@@ -26,8 +26,8 @@ can't find, call a tracking dog.
 
 ## Install
 
-- **Web:** [jbecher728.github.io/Harbor/last-drop](https://jbecher728.github.io/Harbor/last-drop/) → *Use it in your browser*.
-- **Android:** **[Download the newest Last Drop APK](https://github.com/jbecher728/Last-Drop/releases/latest/download/LastDrop.apk)**
+- **Web:** [harborapps.github.io/Harbor/last-drop](https://harborapps.github.io/Harbor/last-drop/) → *Use it in your browser*.
+- **Android:** **[Download the newest Last Drop APK](https://github.com/harborapps/Last-Drop/releases/latest/download/LastDrop.apk)**
   (always the latest). Open it on your phone and allow installs from your browser if asked.
 
 ## How it's built
