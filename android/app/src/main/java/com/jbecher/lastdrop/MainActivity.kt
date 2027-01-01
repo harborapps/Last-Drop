@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -26,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 
 /**
  * Last Drop for Android: the same app as the web version (web/ in this repo, bundled into the APK),
@@ -52,6 +54,7 @@ class MainActivity : ComponentActivity() {
         pendingGeo?.let { (origin, cb) -> cb.invoke(origin, ok, false) }
         pendingGeo = null
     }
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         fileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
         fileCallback = null
@@ -82,6 +85,17 @@ class MainActivity : ComponentActivity() {
             pendingSave = text
             saveMime = mime
             createFile.launch(name)
+        }
+
+        /** Hunting alerts settings from the web app (place, stands, good winds). */
+        @JavascriptInterface
+        fun setAlerts(json: String) = runOnUiThread {
+            getSharedPreferences("alerts", MODE_PRIVATE).edit().putString("config", json).apply()
+            val enabled = try { JSONObject(json).optBoolean("enabled") } catch (e: Exception) { false }
+            if (enabled) {
+                if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                AlertWorker.schedule(this@MainActivity)
+            } else AlertWorker.cancel(this@MainActivity)
         }
 
         @JavascriptInterface

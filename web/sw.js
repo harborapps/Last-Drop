@@ -1,6 +1,6 @@
 /* Last Drop service worker: keeps the app working with no signal, and keeps map tiles you have viewed. */
-const APP = "lastdrop-app-v2", TILES = "lastdrop-tiles-v1", MAX_TILES = 4000;
-const SHELL = ["./", "index.html", "app.css", "app.js", "geo.js", "bloodcam.js", "manifest.webmanifest",
+const APP = "lastdrop-app-v3", TILES = "lastdrop-tiles-v1", MAX_TILES = 4000;
+const SHELL = ["./", "index.html", "app.css", "app.js", "geo.js", "bloodcam.js", "weather.js", "vendor/suncalc/suncalc.js", "manifest.webmanifest",
   "vendor/leaflet/leaflet.js", "vendor/leaflet/leaflet.css", "icons/last-drop.svg", "icons/last-drop-192.png"];
 const TILE_HOSTS = /tile\.openstreetmap\.org|tile\.opentopomap\.org|server\.arcgisonline\.com/;
 
