@@ -2,7 +2,7 @@
    Everything is stored on this device (localStorage). No account, no server. */
 (() => {
 "use strict";
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const KEY = "lastdrop.v1";
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -17,7 +17,10 @@ function seasonFor(d = new Date()) { // deer seasons run Sep–Jan, so Jan–Jun
 }
 const DEFAULTS = () => ({
   v: 1,
-  settings: { units: "yd", rings: "20,30,40", vibe: true, step: 3, layer: "osm", camMode: 0, sens: 55, dried: false },
+  settings: { units: "yd", rings: "20,30,40", vibe: true, step: 3, layer: "osm", camMode: 0, sens: 55, dried: false,
+    metric: false, legalBefore: 30, legalAfter: 30, rutPeak: "11-12", species: "whitetail", moon: true, scent: true, alerts: false,
+    radar: false, clouds: false },
+  zips: [], wxLoc: "gps", sightings: [],
   season: seasonFor(), seasons: [seasonFor()],
   deer: [], places: [], activeDeer: null, recording: false, view: null
 });
@@ -25,6 +28,8 @@ let S;
 try { S = Object.assign(DEFAULTS(), JSON.parse(localStorage.getItem(KEY) || "{}")); } catch { S = DEFAULTS(); }
 S.settings = Object.assign(DEFAULTS().settings, S.settings);
 if (!S.seasons.includes(S.season)) S.seasons.push(S.season);
+S.zips = S.zips || []; S.sightings = S.sightings || []; S.wxLoc = S.wxLoc || "gps";
+S.places.forEach(p => { if (p.kind === "stand" && !p.winds) p.winds = p.wind ? [p.wind] : []; });
 let saveT = 0;
 function save(now) {
   clearTimeout(saveT);
@@ -34,6 +39,7 @@ function save(now) {
 window.addEventListener("pagehide", () => save(true));
 document.addEventListener("visibilitychange", () => { if (document.hidden) save(true); });
 
+let wx = null, wxKey = "", wxAlertsList = [], wxBusy = false, wxErr = ""; // weather state (see the weather section)
 const deerById = id => S.deer.find(d => d.id === id);
 const placeById = id => S.places.find(p => p.id === id);
 const activeDeer = () => deerById(S.activeDeer);
@@ -172,7 +178,8 @@ map.on("zoomend", () => { if ((lastZ >= 18) !== (map.getZoom() >= 18)) renderPla
 map.on("moveend", () => { S.view = { c: [map.getCenter().lat, map.getCenter().lng], z: map.getZoom() }; save(); });
 
 const gPlaces = L.layerGroup().addTo(map), gRings = L.layerGroup().addTo(map), gDeer = L.layerGroup().addTo(map),
-      gDraw = L.layerGroup().addTo(map), gRange = L.layerGroup().addTo(map), gMe = L.layerGroup().addTo(map);
+      gDraw = L.layerGroup().addTo(map), gRange = L.layerGroup().addTo(map), gMe = L.layerGroup().addTo(map),
+      gSeen = L.layerGroup().addTo(map);
 
 const icoPin = (k, color, size = 30) => L.divIcon({ className: "", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
   html: `<div class="ld-ico" style="width:${size}px;height:${size}px;background:${color}">${svg(k)}</div>` });
@@ -197,6 +204,7 @@ function renderPlaces() {
   for (const p of S.places) {
     let layer;
     if (p.kind === "stand") {
+      drawScent(p);
       layer = L.marker([p.lat, p.lng], { icon: icoPin("stand", "#b5651d", 32) });
       layer.bindTooltip(esc(p.name || "Stand"), { permanent: true, direction: "bottom", offset: [0, 12], className: "ld-label" });
       for (const r of rings) {
@@ -224,6 +232,20 @@ function renderPlaces() {
     layer.addTo(gPlaces);
   }
 }
+function renderSightings() {
+  gSeen.clearLayers();
+  for (const x of S.sightings.filter(x => x.season === S.season)) {
+    const n = (x.bucks || 0) + (x.does || 0) + (x.unk || 0);
+    const layer = L.marker([x.lat, x.lng], { icon: L.divIcon({ className: "", iconSize: [22, 22], iconAnchor: [11, 11],
+      html: `<div class="ld-ico" style="width:22px;height:22px;background:#6b5a3a;font-size:11px">${n || ""}</div>` }) });
+    bindPopup(layer, () => popupHtml(`Deer seen · ${fmtDate(x.t)}`, [
+      `${x.bucks || 0} bucks · ${x.does || 0} does · ${x.unk || 0} unknown`, x.standId && placeById(x.standId) ? "From " + esc(placeName(placeById(x.standId))) : "",
+      x.wx ? esc(wxLine(x.wx)) : "", x.note ? esc(x.note) : ""], [["del", "Delete"]]), {
+      del: () => { S.sightings = S.sightings.filter(y => y !== x); save(); renderSightings(); }
+    });
+    layer.addTo(gSeen);
+  }
+}
 function placeName(p) {
   if (p.name) return p.name;
   return { stand: "Stand", trail: "Deer trail", plot: "Food plot" }[p.kind] || (SIGN[p.sub] || SIGN.other).n;
@@ -238,7 +260,10 @@ function placeCenter(p) {
 function placeInfo(p) {
   if (p.kind === "trail") return `Trail · ${D(Geo.pathLen(p.pts))}`;
   if (p.kind === "plot") return `${Geo.acres(Geo.area(p.pts)).toFixed(2)} acres${p.crop ? " · " + esc(p.crop) : ""}${p.planted ? " · planted " + esc(p.planted) : ""}`;
-  if (p.kind === "stand") return `Stand${p.height ? " · " + esc(p.height) + " ft" : ""}${p.wind ? " · best wind " + esc(p.wind) : ""}`;
+  if (p.kind === "stand") {
+    const w = standNow(p);
+    return `Stand${p.height ? " · " + esc(p.height) + " ft" : ""}${(p.winds || []).length ? " · good winds " + esc(p.winds.join(", ")) : ""}${w ? ` · <b class="${w.cls === "good" ? "pos" : w.cls === "bad" ? "neg" : ""}">${esc(w.text)}</b>` : ""}`;
+  }
   return (SIGN[p.sub] || SIGN.other).n;
 }
 function placePopup(p) {
@@ -289,6 +314,7 @@ function onFix(pos) {
       icon: L.divIcon({ className: "", iconSize: [20, 20], iconAnchor: [10, 10], html: '<div class="ld-me"><div class="cone hidden"></div></div>' }) }).addTo(gMe);
   } else { meMarker.setLatLng(ll); accCircle.setLatLng(ll).setRadius(fix.acc); }
   if (followFirst) { followFirst = false; map.setView(ll, 17); }
+  if (!wx && !wxBusy && S.wxLoc === "gps") loadWx();
   recordPoint();
   updateRange();
   updatePill();
@@ -345,6 +371,8 @@ function updatePill() {
   const blood = (d.marks || []).filter(m => m.type === "blood").length;
   const bits = [`${D(Geo.pathLen(d.track || []))} walked`, `${blood} blood`];
   if (d.shotAt) bits.push(`shot ${ago(d.shotAt)}`);
+  const np = wx && wxNear(freshFix() || d.shot) ? Weather.nextPrecip(wx, 12) : null;
+  if (np) bits.push(`${np.snow ? "❄" : "🌧"} ${np.hours <= 0 ? "now" : "~" + np.hours + " h"}`);
   $("#tpStats").textContent = bits.join(" · ");
   $("#tpRec").textContent = S.recording ? "Pause" : "Resume";
   $(".dot-live").classList.toggle("paused", !S.recording);
@@ -374,12 +402,17 @@ function withDeer(cb) {
 function newDeer(extra = {}) {
   const n = S.deer.filter(d => d.season === S.season).length + 1;
   const d = Object.assign({ id: uid(), season: S.season, name: `Deer ${n}`, status: "tracking", created: Date.now(), shotAt: Date.now(),
-    weapon: "", kind: "", points: "", hit: "", standId: "", shot: null, shotDist: null, shotBrg: null, notes: "", track: [], marks: [] }, extra);
+    weapon: "", kind: "", points: "", hit: "", standId: "", shot: null, shotDist: null, shotBrg: null, notes: "", track: [], marks: [],
+    wx: wxSnap(freshFix()) }, extra);
   S.deer.push(d); save();
   return d;
 }
 function addMark(d, type, ll, extra = {}) {
   const m = Object.assign({ id: uid(), type, lat: ll[0], lng: ll[1], t: Date.now(), note: "" }, extra);
+  if (type === "shot" || type === "recovered" || type === "lastseen") {
+    m.wx = wxSnap(ll); if (type === "shot" && m.wx) d.wx = m.wx;
+    if (!m.wx) Weather.forecast(ll[0], ll[1], !!S.settings.metric).then(fc => { m.wx = Weather.snapshot(fc, m.t); if (type === "shot") d.wx = m.wx; save(); }).catch(() => {});
+  }
   d.marks = d.marks || []; d.marks.push(m);
   if (type === "shot") d.shot = ll;
   if (type === "recovered") { d.status = "recovered"; d.recoveredAt = m.t; if (S.activeDeer === d.id) { S.activeDeer = null; S.recording = false; } }
@@ -477,7 +510,8 @@ function editPlace(p, isNew) {
   let extra = "";
   if (p.kind === "stand") extra = `<div class="two">
       <label class="f">Height (ft)<input type="number" inputmode="numeric" name="height" value="${esc(p.height || "")}"></label>
-      <label class="f">Best wind<select name="wind">${opt(["", "N", "NE", "E", "SE", "S", "SW", "W", "NW"], p.wind || "")}</select></label></div>`;
+      <span></span></div>
+      <div class="f">Good winds for this stand (wind blowing from)<div class="seg" id="windPick">${Weather.CARD.map(c => `<button type="button" data-w="${c}" class="${(p.winds || []).includes(c) ? "on" : ""}">${c}</button>`).join("")}</div></div>`;
   if (p.kind === "plot") extra = `<div class="two">
       <label class="f">Crop<select name="crop">${opt(PLOTS, p.crop || "")}</select></label>
       <label class="f">Planted<input type="text" name="planted" placeholder="e.g. Aug 2026" value="${esc(p.planted || "")}"></label></div>
@@ -489,9 +523,11 @@ function editPlace(p, isNew) {
     ${extra}
     <label class="f">Notes<textarea name="notes">${esc(p.notes || "")}</textarea></label>
     <div class="acts">${isNew ? "" : '<button class="chip danger" data-a="del">Delete</button>'}${p.kind !== "point" && !isNew ? '<button class="chip" data-a="redraw">Move / redraw</button>' : ""}<button class="chip primary" data-a="ok">Save</button></div>`);
+  b.querySelectorAll("#windPick [data-w]").forEach(x => x.onclick = () => x.classList.toggle("on"));
   b.querySelector("[data-a=ok]").onclick = () => {
     b.querySelectorAll("[name]").forEach(el => p[el.name] = el.value.trim());
-    save(); renderAll(); closeSheet();
+    if (p.kind === "stand") { p.winds = [...b.querySelectorAll("#windPick .on")].map(x => x.dataset.w); delete p.wind; }
+    save(); renderAll(); closeSheet(); syncAlerts();
   };
   const del = b.querySelector("[data-a=del]");
   if (del) del.onclick = () => confirmSheet("Delete this?", `${placeName(p)} will be removed.`, "Delete", () => { S.places = S.places.filter(x => x !== p); save(); renderAll(); });
@@ -530,6 +566,8 @@ function openDeer(d, isNew) {
       <span>Path walked</span><span>${D(Geo.pathLen(d.track || []))} · ${blood} blood marks</span>
       ${shotLine ? `<span>Shot</span><span>${shotLine}</span>` : ""}
       ${d.recoveredAt ? `<span>Recovered</span><span>${fmtDate(d.recoveredAt)}${d.shotAt ? ` (${Math.round((d.recoveredAt - d.shotAt) / 60000)} min after the shot)` : ""}</span>` : ""}</div>
+    ${trackingWxHtml(d)}
+    ${d.wx ? `<p class="sub">Weather at the shot: ${esc(wxLine(d.wx))}</p>` : ""}
     <label class="f">Name<input type="text" name="name" value="${esc(d.name)}"></label>
     <div class="two">
       <label class="f">Shot time<input type="datetime-local" name="shotAt" value="${toLocalInput(d.shotAt)}"></label>
@@ -683,8 +721,20 @@ function updateArrow() {
 $("#btnLocate").onclick = () => { const ll = freshFix(); if (!ll) return toast("Waiting for GPS…"); map.setView(ll, Math.max(map.getZoom(), 17)); startCompass(); };
 $("#btnLayers").onclick = () => {
   const b = openSheet(`<h3>Map style</h3><div class="seg">${Object.entries(LAYERS).map(([k, l]) => `<button data-k="${k}" class="${k === S.settings.layer ? "on" : ""}">${esc(l.n)}</button>`).join("")}</div>
+    <h3 style="margin-top:14px">Weather on the map</h3>
+    <div class="seg">
+      <button data-o="radar" class="${radar ? "on" : ""}">Radar (US, last hour)</button>
+      <button data-o="clouds" class="${clouds ? "on" : ""}">Satellite clouds (daily)</button>
+      <button data-o="scent" class="${S.settings.scent ? "on" : ""}">Scent cones</button>
+    </div>
     <p class="sub">Tip: browse your property at home on Wi-Fi so tiles are already saved when you have no signal.</p>`);
   b.querySelectorAll("[data-k]").forEach(el => el.onclick = () => { setLayer(el.dataset.k); closeSheet(); });
+  b.querySelectorAll("[data-o]").forEach(el => el.onclick = () => {
+    const o = el.dataset.o; closeSheet();
+    if (o === "radar") radar ? radarOff() : radarOn();
+    if (o === "clouds") cloudsToggle();
+    if (o === "scent") { S.settings.scent = !S.settings.scent; save(); renderPlaces(); if (S.settings.scent && !wx) loadWx(); }
+  });
 };
 
 /* ---------------- Blood Cam ---------------- */
@@ -807,7 +857,25 @@ function renderSettings() {
   $("#setUnits").value = S.settings.units; $("#setRings").value = S.settings.rings;
   $("#setVibe").checked = !!S.settings.vibe; $("#setStep").value = String(S.settings.step);
   $("#appVer").textContent = VERSION + (Android ? " (Android)" : " (web)");
+  const st = S.settings;
+  $("#setMetric").value = st.metric ? "1" : "0";
+  $("#setLegalB").value = st.legalBefore; $("#setLegalA").value = st.legalAfter;
+  const [rm, rd] = (st.rutPeak || "11-12").split("-");
+  $("#setRutM").innerHTML = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].map((n, i) => `<option value="${String(i + 1).padStart(2, "0")}" ${+rm === i + 1 ? "selected" : ""}>${n}</option>`).join("");
+  $("#setRutD").innerHTML = Array.from({ length: 31 }, (_, i) => `<option value="${String(i + 1).padStart(2, "0")}" ${+rd === i + 1 ? "selected" : ""}>${i + 1}</option>`).join("");
+  $("#setSpecies").innerHTML = Object.entries(Weather.SPECIES).map(([k, v]) => `<option value="${k}" ${k === st.species ? "selected" : ""}>${esc(v.n)}</option>`).join("");
+  $("#setMoon").checked = !!st.moon; $("#setScent").checked = !!st.scent; $("#setAlerts").checked = !!st.alerts;
+  $("#rowAlerts").classList.toggle("hidden", !(Android && Android.setAlerts));
 }
+$("#setMetric").onchange = e => { S.settings.metric = e.target.value === "1"; save(); wx = null; loadWx(); syncAlerts(); };
+$("#setLegalB").onchange = e => { S.settings.legalBefore = Math.max(0, Math.min(120, +e.target.value || 0)); save(); syncAlerts(); };
+$("#setLegalA").onchange = e => { S.settings.legalAfter = Math.max(0, Math.min(120, +e.target.value || 0)); save(); syncAlerts(); };
+const setRut = () => { S.settings.rutPeak = `${$("#setRutM").value}-${$("#setRutD").value}`; save(); };
+$("#setRutM").onchange = setRut; $("#setRutD").onchange = setRut;
+$("#setSpecies").onchange = e => { S.settings.species = e.target.value; save(); };
+$("#setMoon").onchange = e => { S.settings.moon = e.target.checked; save(); };
+$("#setScent").onchange = e => { S.settings.scent = e.target.checked; save(); renderPlaces(); if (e.target.checked && !wx) loadWx(); };
+$("#setAlerts").onchange = e => { S.settings.alerts = e.target.checked; save(); syncAlerts(); };
 $("#setUnits").onchange = e => { S.settings.units = e.target.value; save(); renderAll(); };
 $("#setRings").onchange = e => { S.settings.rings = e.target.value; save(); renderPlaces(); };
 $("#setVibe").onchange = e => { S.settings.vibe = e.target.checked; save(); };
@@ -826,6 +894,392 @@ $("#bkFile").onchange = async e => {
   } catch { toast("That file isn't a Last Drop backup."); }
 };
 
+/* ---------------- weather ---------------- */
+const wxOpt = () => ({ species: S.settings.species, rutPeak: S.settings.rutPeak, moon: !!S.settings.moon,
+  legal: { before: +S.settings.legalBefore || 0, after: +S.settings.legalAfter || 0 } });
+const deg = v => v == null ? "–" : Math.round(v) + "°";
+const scoreColor = v => v >= 75 ? "#5fd38d" : v >= 62 ? "#b8d65a" : v >= 45 ? "#f2b544" : "#e06a5a";
+const scoreWord = v => v >= 75 ? "Great" : v >= 62 ? "Good" : v >= 45 ? "Fair" : "Slow";
+const windArrow = d => d == null ? "" : `<span class="arrow" style="transform:rotate(${Math.round(d + 180)}deg)">↑</span>`;
+function wxNear(ll) { return wx && ll ? Geo.dist([wx.lat, wx.lng], ll) < 50000 : !!wx; }
+function wxSnap(ll) { return wx && (!ll || wxNear(ll)) ? Weather.snapshot(wx) : null; }
+// attach weather to a record later when the current forecast is for somewhere else (or not loaded yet)
+function wxFill(rec, ll) {
+  if (rec.wx || !ll) return;
+  Weather.forecast(ll[0], ll[1], !!S.settings.metric).then(fc => { rec.wx = Weather.snapshot(fc, rec.t || Date.now()); save(); }).catch(() => {});
+}
+function wxLine(w) {
+  const u = Weather.U(w.metric);
+  return [`${deg(w.temp)}${u.t.slice(1)}`, w.wind != null ? `wind ${Weather.card8(w.dir)} ${Math.round(w.wind)} ${u.w}` : "",
+    w.trend ? `pressure ${w.trend}` : "", w.dT != null ? `${w.dT > 0 ? "+" : ""}${Math.round(w.dT)}° vs yesterday` : "",
+    Weather.code(w.code).text.toLowerCase(), w.moon ? w.moon.toLowerCase() : ""].filter(Boolean).join(", ");
+}
+function standNow(p) {
+  if (!wx || !wxNear([p.lat, p.lng]) || !(p.winds || []).length) return null;
+  const h = wx.hours[Weather.nowIndex(wx)], v = Weather.standWind(p.winds, h.dir);
+  return { cls: v, text: v === "good" ? `Right wind now (${Weather.card8(h.dir)})` : v === "ok" ? `Crosswind now (${Weather.card8(h.dir)})` : `Wrong wind now (${Weather.card8(h.dir)})` };
+}
+function drawScent(p) {
+  if (!S.settings.scent || !wx || !wxNear([p.lat, p.lng])) return;
+  const h = wx.hours[Weather.nowIndex(wx)]; if (!h || h.dir == null) return;
+  const mph = wx.metric ? h.wind / 1.609 : h.wind;
+  const len = Math.min(320, 90 + mph * 12), down = (h.dir + 180) % 360, o = [p.lat, p.lng];
+  const pts = [o]; for (let a = -22; a <= 22; a += 11) pts.push(Geo.dest(o, down + a, len));
+  const v = Weather.standWind(p.winds, h.dir);
+  const col = v === "good" ? "#5fd38d" : v === "bad" ? "#ff5a5a" : v === "ok" ? "#f2b544" : "#ff9a3c";
+  L.polygon(pts, { color: col, weight: 1, fillColor: col, fillOpacity: .18, interactive: false }).addTo(gRings);
+}
+
+function wxLocList() {
+  const l = [{ k: "gps", name: "My location (GPS)" }];
+  S.places.filter(p => p.kind === "stand").forEach(p => l.push({ k: "stand:" + p.id, name: "Stand: " + placeName(p) }));
+  S.zips.forEach((z, i) => l.push({ k: "zip:" + i, name: z.name }));
+  return l;
+}
+function wxLocLL() {
+  const k = S.wxLoc || "gps";
+  if (k.startsWith("stand:")) { const p = placeById(k.slice(6)); if (p) return { ll: [p.lat, p.lng], name: placeName(p) }; }
+  if (k.startsWith("zip:")) { const z = S.zips[+k.slice(4)]; if (z) return { ll: [z.lat, z.lng], name: z.name }; }
+  const f = freshFix() || (fix ? [fix.lat, fix.lng] : null);
+  return f ? { ll: f, name: "My location" } : null;
+}
+const wxKeyNow = () => { const l = wxLocLL(); return l ? `${l.ll[0].toFixed(2)},${l.ll[1].toFixed(2)},${S.settings.metric ? 1 : 0}` : ""; };
+function renderWxLoc() {
+  const list = wxLocList();
+  if (!list.some(x => x.k === S.wxLoc)) S.wxLoc = "gps";
+  $("#wxLoc").innerHTML = list.map(x => `<option value="${esc(x.k)}" ${x.k === S.wxLoc ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+}
+$("#wxLoc").onchange = e => { S.wxLoc = e.target.value; save(); wx = null; loadWx(); syncAlerts(); };
+$("#wxRefresh").onclick = () => loadWx(true);
+$("#wxZip").onclick = () => {
+  const b = openSheet(`<h3>Add a zip code</h3>
+    <label class="f">Zip code or town<input type="text" name="q" inputmode="text" placeholder="e.g. 14221 or Tupper Lake, NY" autocomplete="postal-code"></label>
+    <p class="sub" id="zipMsg">Saved zips stay in the list so you can check your hunting spots from home.</p>
+    ${S.zips.length ? `<div class="cards">${S.zips.map((z, i) => `<div class="card"><div class="cm"><b>${esc(z.name)}</b></div><button class="chip danger" data-del="${i}">Remove</button></div>`).join("")}</div>` : ""}
+    <div class="acts"><button class="chip primary" data-a="ok">Add</button></div>`);
+  const inp = b.querySelector("[name=q]"); setTimeout(() => inp.focus(), 50);
+  const go = async () => {
+    b.querySelector("#zipMsg").textContent = "Looking it up…";
+    try {
+      const g = await Weather.geocode(inp.value);
+      let i = S.zips.findIndex(z => Math.abs(z.lat - g.lat) < 0.01 && Math.abs(z.lng - g.lng) < 0.01);
+      if (i < 0) { S.zips.push(g); i = S.zips.length - 1; }
+      S.wxLoc = "zip:" + i; save(); closeSheet(); renderWxLoc(); wx = null; loadWx(); syncAlerts();
+    } catch (e) { b.querySelector("#zipMsg").textContent = e.message; }
+  };
+  b.querySelector("[data-a=ok]").onclick = go;
+  inp.onkeydown = e => { if (e.key === "Enter") go(); };
+  b.querySelectorAll("[data-del]").forEach(x => x.onclick = () => {
+    const i = +x.dataset.del; S.zips.splice(i, 1);
+    if (S.wxLoc.startsWith("zip:")) { const j = +S.wxLoc.slice(4); S.wxLoc = j === i ? "gps" : j > i ? "zip:" + (j - 1) : S.wxLoc; }
+    save(); closeSheet(); renderWxLoc(); wx = null; loadWx();
+  });
+};
+
+async function loadWx(force) {
+  const loc = wxLocLL();
+  if (!loc) { wxErr = S.wxLoc === "gps" ? "Waiting for GPS… or tap + Zip to pick a place." : "That place is gone. Pick another."; renderWx(); return; }
+  const metric = !!S.settings.metric;
+  wxKey = wxKeyNow();
+  const c = Weather.cached(loc.ll[0], loc.ll[1], metric);
+  if (c && !wx) { wx = c; renderWxAll(); }
+  wxBusy = true; wxErr = ""; renderWxStatus();
+  try {
+    wx = await Weather.forecast(loc.ll[0], loc.ll[1], metric, force);
+    wx.name = loc.name;
+    Weather.alerts(loc.ll[0], loc.ll[1]).then(a => { wxAlertsList = a; if (curView === "wx") renderWx(); });
+  } catch (e) { wxErr = e.message; }
+  wxBusy = false;
+  renderWxAll();
+  trackingRainToast();
+}
+function renderWxAll() { renderPlaces(); updatePill(); if (curView === "wx") renderWx(); }
+function renderWxStatus() {
+  const el = $("#wxUpdated"); if (!el) return;
+  el.textContent = wxBusy ? "Updating…" : wxErr ? wxErr : wx ? `${wx.stale ? "Offline: saved forecast from" : "Updated"} ${ago(wx.fetched)}${wx.tz ? " · times in " + wx.tz : ""}` : "";
+}
+let rainToasted = 0;
+function trackingRainToast() {
+  const d = activeDeer(); if (!d || !wx || Date.now() - rainToasted < 3 * 3600000) return;
+  const np = Weather.nextPrecip(wx, 3);
+  if (np && !np.snow) { rainToasted = Date.now(); toast(`Rain ${np.hours <= 0 ? "now" : "in about " + np.hours + " h"}: mark the last blood and keep tracking while you can.`, 5000); }
+}
+function trackingWxHtml(d) {
+  if (!d || d.status !== "tracking" || !wx || !wxNear(freshFix() || d.shot)) return "";
+  const out = [], u = Weather.U(wx.metric), np = Weather.nextPrecip(wx, 12), h = wx.hours[Weather.nowIndex(wx)];
+  if (np && np.snow) out.push(`❄ Snow ${np.hours <= 0 ? "now" : "in about " + np.hours + " h"}: fresh snow shows blood and tracks well, but heavy snow covers the trail. Mark blood as you go.`);
+  else if (np) out.push(`🌧 Rain ${np.hours <= 0 ? "now" : "in about " + np.hours + " h"} (${np.pop}%): rain washes blood out. Mark the last blood now and track while you can.`);
+  if (h && h.temp >= u.meat) out.push(`🌡 ${deg(h.temp)}${u.t.slice(1)}: recover the deer within a few hours to protect the meat.`);
+  return out.length ? `<div class="alert amber">${out.map(x => `<div>${esc(x)}</div>`).join("")}</div>` : "";
+}
+
+function renderWx() {
+  renderWxStatus();
+  const B = $("#wxBody"); if (!B) return;
+  if (!wx) { B.innerHTML = `<div class="empty">${esc(wxErr || (wxBusy ? "Getting the forecast…" : "Pick a place to see the forecast."))}</div>`; return; }
+  const u = Weather.U(wx.metric), o = wxOpt(), i0 = Weather.nowIndex(wx), H = wx.hours, h = H[i0], off = wx.off;
+  const today = wx.days.find(d => d.t <= Date.now() && d.t + 86400000 > Date.now()) || wx.days[2] || wx.days[0];
+  const L = Weather.localDate(Date.now(), off);
+  const a = Weather.astro(wx.lat, wx.lng, today.t, o.legal);
+  const tr = Weather.trend(wx, i0), c = Weather.code(wx.current.code ?? h.code, wx.current.day ?? h.day);
+  const se = Weather.season(o.species, L.y, L.m, L.d, o.rutPeak);
+  const sp = Weather.SPECIES[o.species];
+  const T = t => Weather.fmtT(t, off);
+  const html = [];
+
+  // alerts
+  for (const x of wxAlertsList) html.push(`<div class="alert ${/Extreme|Severe/.test(x.severity) ? "red" : "amber"}"><b>⚠ ${esc(x.event)}</b>${esc(x.headline || "")}</div>`);
+  const storm = H.slice(i0, i0 + 12).find(x => x.code >= 95);
+  if (storm) html.push(`<div class="alert red"><b>⛈ Thunderstorms around ${esc(Weather.fmtH(storm.t, off))}</b>Don't be in a tree stand during lightning.</div>`);
+  html.push(trackingWxHtml(activeDeer()));
+
+  // now
+  const vis = h.vis == null ? "–" : wx.metric ? (h.vis >= 10000 ? "10+ km" : (h.vis / 1000).toFixed(1) + " km") : (h.vis >= 16000 ? "10+ mi" : (h.vis / 1609).toFixed(1) + " mi");
+  html.push(`<div class="wx-card">
+    <h2>${esc(wx.name || "Now")} <small>${esc(Weather.fmtDay(Date.now(), off, true))}</small></h2>
+    <div class="wx-now"><div class="ic">${c.icon}</div><div class="big">${deg(wx.current.temp ?? h.temp)}</div>
+      <div class="cond"><b>${esc(c.text)}</b><span class="sub">Feels like ${deg(wx.current.feels ?? h.feels)} · H ${deg(today.hi)} L ${deg(today.lo)}</span></div></div>
+    <div class="wx-grid">
+      <div><span>Wind</span><b>${windArrow(h.dir)} ${Weather.card8(h.dir)} ${Math.round(h.wind)}</b> <small>${u.w}</small></div>
+      <div><span>Gusts</span><b>${Math.round(h.gust)}</b> <small>${u.w}</small></div>
+      <div><span>Pressure ${tr.arrow}</span><b>${esc(Weather.presFmt(h.pres, wx.metric))}</b></div>
+      <div><span>Humidity</span><b>${Math.round(h.rh)}%</b></div>
+      <div><span>Dew point</span><b>${deg(h.dew)}</b></div>
+      <div><span>Clouds</span><b>${Math.round(h.cloud)}%</b></div>
+      <div><span>Rain / snow now</span><b>${(h.rain || 0).toFixed(wx.metric ? 1 : 2)} / ${(h.snow || 0).toFixed(wx.metric ? 1 : 1)}</b></div>
+      <div><span>Chance next hour</span><b>${Math.round(H[i0 + 1] ? H[i0 + 1].pop : h.pop)}%</b></div>
+      <div><span>Visibility${h.vis != null && h.vis < 1000 ? " · fog" : ""}</span><b>${vis}</b></div>
+      ${h.snowDepth ? `<div><span>Snow on ground</span><b>${wx.metric ? Math.round(h.snowDepth * 100) + " cm" : Math.round(h.snowDepth * 39.37) + " in"}</b></div>` : ""}
+    </div></div>`);
+
+  // movement
+  const todayScore = Weather.dayScore(wx, today.t, o);
+  const win = Weather.dayWindows(wx, today.t, o).filter(w => w.end > Date.now());
+  const tom = wx.days[wx.days.indexOf(today) + 1];
+  const tomWin = tom ? Weather.dayWindows(wx, tom.t, o) : [];
+  const winHtml = (w, label) => {
+    const k = H.findIndex(x => x.t === w.peak), sc = Weather.scoreHour(wx, k, o);
+    return `<div class="win" data-h="${k}"><span class="score" style="background:${scoreColor(w.avg)}">${w.avg}</span>
+      <div class="wt"><b>${label}${esc(Weather.fmtH(w.start, off))} – ${esc(Weather.fmtH(w.end, off))}</b><span>${esc(sc.reasons.filter(r => r.v > 0).slice(0, 3).map(r => r.txt).join(" · "))}</span></div></div>`;
+  };
+  html.push(`<div class="wx-card">
+    <h2>${esc(sp.n)} movement <small id="spPick" style="cursor:pointer">change ▾</small></h2>
+    <div style="display:flex;align-items:center;gap:12px">
+      ${todayScore != null ? `<div class="score-big" style="color:${scoreColor(todayScore)}">${todayScore}</div><div><b>${scoreWord(todayScore)} day</b><div class="sub">${esc(se.name)}${se.note ? ": " + esc(se.note) : ""}</div></div>` : `<div class="sub">${esc(se.name)}: ${esc(se.note)}</div>`}
+    </div>
+    ${win.length ? win.map(w => winHtml(w, "")).join("") : `<p class="sub">No strong windows left today.</p>`}
+    ${tomWin.length ? `<p class="sub" style="margin-top:10px">Tomorrow</p>${tomWin.map(w => winHtml(w, "")).join("")}` : ""}
+    <p class="sub">Tap a window or any hour below to see why. A hint, not a promise.</p>
+  </div>`);
+
+  // sun & moon
+  const dl = a.dayLen ? `${Math.floor(a.dayLen / 3600000)} h ${Math.round(a.dayLen / 60000) % 60} min` : "–";
+  html.push(`<div class="wx-card"><h2>Sun & moon <small>${esc(Weather.fmtDay(today.t, off, true))}</small></h2>
+    <div class="kv2">
+      <div><span>Legal light starts*</span><b>${a.legalStart ? T(a.legalStart) : "–"}</b></div>
+      <div><span>Legal light ends*</span><b>${a.legalEnd ? T(a.legalEnd) : "–"}</b></div>
+      <div><span>Sunrise</span><b>${a.sunrise ? T(a.sunrise) : "–"}</b></div>
+      <div><span>Sunset</span><b>${a.sunset ? T(a.sunset) : "–"}</b></div>
+      <div><span>First light (civil dawn)</span><b>${a.dawn ? T(a.dawn) : "–"}</b></div>
+      <div><span>Last light (civil dusk)</span><b>${a.dusk ? T(a.dusk) : "–"}</b></div>
+      <div><span>Daylight</span><b>${dl}</b></div>
+      <div><span>Moon</span><b>${a.moon.icon} ${esc(a.moon.phase)} · ${a.moon.illum}%</b></div>
+      <div><span>Moonrise / set</span><b>${a.moon.rise ? T(a.moon.rise) : "–"} / ${a.moon.set ? T(a.moon.set) : "–"}</b></div>
+      <div><span>Solunar major</span><b>${a.majors.map(([x, z]) => Weather.fmtH(x, off) + "–" + Weather.fmtH(z, off)).join(", ") || "–"}</b></div>
+      <div><span>Solunar minor</span><b>${a.minors.map(([x, z]) => Weather.fmtT(x, off) + "–" + Weather.fmtT(z, off)).join(", ") || "–"}</b></div>
+    </div>
+    <p class="sub">*${o.legal.before} min before sunrise to ${o.legal.after} min after sunset. Check your state's rules and change it in More.</p></div>`);
+
+  // stands & wind
+  const stands = S.places.filter(p => p.kind === "stand" && wxNear([p.lat, p.lng]));
+  if (stands.length) {
+    html.push(`<div class="wx-card"><h2>Stands & wind <small>next 24 h</small></h2>${stands.map(p => {
+      if (!(p.winds || []).length) return `<div class="win"><div class="wt"><b>${esc(placeName(p))}</b><span>Set its good winds (Places → Edit) to see when it's huntable.</span></div></div>`;
+      const cells = H.slice(i0, i0 + 24).map(x => `<i class="${({ good: "good", ok: "okw", bad: "bad" })[Weather.standWind(p.winds, x.dir)] || "unk"}" title="${esc(Weather.fmtH(x.t, off))} ${Weather.card8(x.dir)}"></i>`).join("");
+      const n = standNow(p);
+      return `<div style="padding:6px 0"><b>${esc(placeName(p))}</b> <span class="sub">good: ${esc(p.winds.join(", "))} · <span class="${n.cls === "good" ? "pos" : n.cls === "bad" ? "neg" : ""}">${esc(n.text)}</span></span>
+        <div class="strip">${cells}</div><div class="strip-l"><span>now</span><span>${esc(Weather.fmtH(H[Math.min(H.length - 1, i0 + 12)].t, off))}</span><span>${esc(Weather.fmtH(H[Math.min(H.length - 1, i0 + 23)].t, off))}</span></div></div>`;
+    }).join("")}<p class="sub">Green: wind from a direction you marked good for the stand. Red: it blows your scent toward where deer come from.</p></div>`);
+  }
+
+  // hourly
+  const hrs = H.slice(i0, i0 + 48).map((x, j) => {
+    const k = i0 + j, sc = Weather.scoreHour(wx, k, o), cc = Weather.code(x.code, x.day);
+    return `<div class="hr ${j === 0 ? "now" : ""} ${sc.night ? "dark" : ""}" data-h="${k}">
+      <div>${j === 0 ? "Now" : esc(Weather.fmtH(x.t, off))}</div><div class="i">${cc.icon}</div><div class="t">${deg(x.temp)}</div>
+      <div class="f">feels ${deg(x.feels)}</div><div class="p">${x.pop ? Math.round(x.pop) + "%" : "&nbsp;"}</div>
+      <div class="w">${windArrow(x.dir)} ${Math.round(x.wind)}</div>
+      <div class="bar"><i style="height:${Math.max(4, sc.score * 0.34)}px;background:${scoreColor(sc.score)}"></i></div></div>`;
+  }).join("");
+  html.push(`<div class="wx-card"><h2>Hourly <small>bars = movement</small></h2><div class="hours">${hrs}</div></div>`);
+
+  // daily (16 days)
+  const days = wx.days.filter(d => d.t + 86400000 > Date.now()).map(d => {
+    const cc = Weather.code(d.code), ds = Weather.dayScore(wx, d.t, o), aa = Weather.astro(wx.lat, wx.lng, d.t, o.legal);
+    const wet = d.snow > 0 ? `❄ ${d.snow.toFixed(1)} ${u.snow}` : d.precip > 0 ? `${d.precip.toFixed(wx.metric ? 1 : 2)} ${u.p}` : "";
+    return `<div class="day" data-d="${d.t}"><div class="dn"><b>${esc(d.t <= Date.now() ? "Today" : Weather.fmtDay(d.t, off))}</b><span>${aa.sunrise ? esc(T(aa.sunrise)) : ""}</span></div>
+      <div class="di">${cc.icon}</div>
+      <div class="dd"><b>${deg(d.hi)} / ${deg(d.lo)}</b> <span>${esc(cc.text)}${d.pop ? ` · ${Math.round(d.pop)}%` : ""}${wet ? " · " + esc(wet) : ""} · ${windArrow(d.dir)} ${Math.round(d.wind)} ${u.w}</span></div>
+      ${ds != null ? `<span class="score" style="background:${scoreColor(ds)}">${ds}</span>` : "<span></span>"}</div>`;
+  }).join("");
+  html.push(`<div class="wx-card"><h2>16-day forecast <small>score = movement</small></h2>${days}<p class="sub">Past about day 7 forecasts get rough. Check again closer to your hunt.</p></div>`);
+
+  // radar & clouds
+  html.push(`<div class="wx-card"><h2>Radar & clouds</h2><div class="btn-row">
+    <button class="chip primary" id="wxRadar">Radar map (last hour)</button><button class="chip" id="wxClouds">Satellite clouds</button></div>
+    <p class="sub">Radar covers the US (NOAA NEXRAD). The satellite image updates once a day.</p></div>`);
+
+  // sightings & patterns
+  html.push(`<div class="wx-card"><h2>Your sightings <small>${S.sightings.filter(x => x.season === S.season).length} this season</small></h2>
+    <button class="big-btn" id="wxSeen" style="margin:4px 0 10px">👁 Deer seen</button>${patternsHtml()}</div>`);
+
+  html.push(`<p class="wx-src">Forecast: Open-Meteo.com (CC BY 4.0) · Alerts: National Weather Service · Radar: NOAA via Iowa Environmental Mesonet · Satellite: NASA GIBS · Sun & moon: SunCalc</p>`);
+  B.innerHTML = html.join("");
+
+  B.querySelectorAll("[data-h]").forEach(el => el.onclick = () => hourSheet(+el.dataset.h));
+  B.querySelectorAll("[data-d]").forEach(el => el.onclick = () => daySheet(+el.dataset.d));
+  const spk = B.querySelector("#spPick"); if (spk) spk.onclick = speciesSheet;
+  B.querySelector("#wxRadar").onclick = () => { showView("map"); map.setView([wx.lat, wx.lng], Math.min(map.getZoom(), 8)); radarOn(); };
+  B.querySelector("#wxClouds").onclick = () => { showView("map"); map.setView([wx.lat, wx.lng], 7); if (!clouds) cloudsToggle(); };
+  B.querySelector("#wxSeen").onclick = () => seenSheet();
+}
+
+function hourSheet(k) {
+  const x = wx.hours[k]; if (!x) return;
+  const sc = Weather.scoreHour(wx, k, wxOpt()), u = Weather.U(wx.metric), cc = Weather.code(x.code, x.day), tr = Weather.trend(wx, k);
+  openSheet(`<h3>${esc(Weather.fmtDay(x.t, wx.off, true))} · ${esc(Weather.fmtH(x.t, wx.off))}</h3>
+    <div style="display:flex;align-items:center;gap:12px"><span class="score" style="background:${scoreColor(sc.score)}">${sc.score}</span><b>${scoreWord(sc.score)} movement</b>${sc.night ? '<span class="sub">(dark)</span>' : ""}</div>
+    <ul class="reasons">${sc.reasons.map(r => `<li><b class="${r.v > 0 ? "pos" : "neg"}">${r.v > 0 ? "+" : ""}${r.v}</b><span>${esc(r.txt)}</span></li>`).join("") || "<li>Nothing stands out: an average hour.</li>"}</ul>
+    <div class="kv2" style="margin-top:12px">
+      <div><span>Sky</span><b>${cc.icon} ${esc(cc.text)}</b></div><div><span>Temp / feels</span><b>${deg(x.temp)} / ${deg(x.feels)}</b></div>
+      <div><span>Wind</span><b>${windArrow(x.dir)} ${Weather.card8(x.dir)} ${Math.round(x.wind)} ${u.w} (gust ${Math.round(x.gust)})</b></div>
+      <div><span>Pressure</span><b>${esc(Weather.presFmt(x.pres, wx.metric))} ${tr.arrow}</b></div>
+      <div><span>Rain / snow</span><b>${Math.round(x.pop)}% · ${(x.precip || 0).toFixed(wx.metric ? 1 : 2)} ${u.p}${x.snow ? ` · ❄ ${x.snow.toFixed(1)} ${u.snow}` : ""}</b></div>
+      <div><span>Clouds / humidity</span><b>${Math.round(x.cloud)}% / ${Math.round(x.rh)}%</b></div>
+    </div>`);
+}
+function daySheet(t) {
+  const d = wx.days.find(x => x.t === t); if (!d) return;
+  const o = wxOpt(), a = Weather.astro(wx.lat, wx.lng, d.t, o.legal), wins = Weather.dayWindows(wx, d.t, o), u = Weather.U(wx.metric), cc = Weather.code(d.code);
+  const L = Weather.localDate(d.t + 12 * 3600000, wx.off), se = Weather.season(o.species, L.y, L.m, L.d, o.rutPeak);
+  const T = x => x ? Weather.fmtT(x, wx.off) : "–";
+  const b = openSheet(`<h3>${esc(Weather.fmtDay(d.t, wx.off, true))}</h3>
+    <p>${cc.icon} ${esc(cc.text)} · ${deg(d.hi)} / ${deg(d.lo)} (feels ${deg(d.fhi)} / ${deg(d.flo)})</p>
+    <div class="kv2">
+      <div><span>Rain / snow</span><b>${Math.round(d.pop || 0)}% · ${(d.rain || 0).toFixed(wx.metric ? 1 : 2)} ${u.p}${d.snow ? ` · ❄ ${d.snow.toFixed(1)} ${u.snow}` : ""}</b></div>
+      <div><span>Wind</span><b>${windArrow(d.dir)} ${Weather.card8(d.dir)} up to ${Math.round(d.wind)} ${u.w}</b></div>
+      <div><span>Legal light</span><b>${T(a.legalStart)} – ${T(a.legalEnd)}</b></div>
+      <div><span>Sunrise / sunset</span><b>${T(a.sunrise)} / ${T(a.sunset)}</b></div>
+      <div><span>Moon</span><b>${a.moon.icon} ${esc(a.moon.phase)} ${a.moon.illum}%</b></div>
+      <div><span>Season</span><b>${esc(se.name)}</b></div>
+    </div>
+    <h3 style="margin-top:14px">Best windows</h3>
+    ${wins.length ? wins.map(w => `<div class="win" data-h="${wx.hours.findIndex(x => x.t === w.peak)}"><span class="score" style="background:${scoreColor(w.avg)}">${w.avg}</span><div class="wt"><b>${esc(Weather.fmtH(w.start, wx.off))} – ${esc(Weather.fmtH(w.end, wx.off))}</b><span>Tap for why</span></div></div>`).join("") : '<p class="sub">No strong windows. Hourly detail is only available for the next 16 days.</p>'}`);
+  b.querySelectorAll("[data-h]").forEach(el => el.onclick = () => hourSheet(+el.dataset.h));
+}
+function speciesSheet() {
+  const b = openSheet(`<h3>Movement forecast for</h3><div class="seg">${Object.entries(Weather.SPECIES).map(([k, v]) => `<button data-k="${k}" class="${k === S.settings.species ? "on" : ""}">${esc(v.n)}</button>`).join("")}</div>`);
+  b.querySelectorAll("[data-k]").forEach(el => el.onclick = () => { S.settings.species = el.dataset.k; save(); closeSheet(); renderWx(); });
+}
+
+/* sightings ("deer seen") and patterns */
+function seenSheet() {
+  const ll = freshFix();
+  const stands = S.places.filter(p => p.kind === "stand");
+  const near = ll && stands.length ? stands.slice().sort((p, q) => Geo.dist(ll, [p.lat, p.lng]) - Geo.dist(ll, [q.lat, q.lng]))[0] : null;
+  const c = { bucks: 0, does: 0, unk: 1 };
+  const step = (k, n) => `<div class="stepper" data-k="${k}"><span style="flex:1">${n}</span><button data-d="-1">−</button><b>${c[k]}</b><button data-d="1">+</button></div>`;
+  const b = openSheet(`<h3>Deer seen</h3>
+    <p class="sub">Logged with the time, place and weather, so Last Drop can show what conditions your deer move in.</p>
+    ${step("bucks", "Bucks")}${step("does", "Does")}${step("unk", "Not sure")}
+    <label class="f" style="margin-top:10px">From stand<select name="stand"><option value="">—</option>${stands.map(s => `<option value="${s.id}" ${near && near.id === s.id && Geo.dist(ll, [s.lat, s.lng]) < 400 ? "selected" : ""}>${esc(placeName(s))}</option>`).join("")}</select></label>
+    <label class="f">Note<textarea name="note" placeholder="Direction they came from, what they were doing…"></textarea></label>
+    <div class="acts"><button class="chip primary" data-a="ok">Save</button></div>`);
+  b.querySelectorAll(".stepper").forEach(st => st.querySelectorAll("button").forEach(bt => bt.onclick = () => {
+    const k = st.dataset.k; c[k] = Math.max(0, c[k] + +bt.dataset.d); st.querySelector("b").textContent = c[k];
+  }));
+  b.querySelector("[data-a=ok]").onclick = () => {
+    const sid = b.querySelector("[name=stand]").value, st = placeById(sid);
+    const pos = ll || (st ? [st.lat, st.lng] : (wx ? [wx.lat, wx.lng] : null));
+    if (!pos) return toast("No location yet. Pick the stand you saw them from.");
+    S.sightings.push({ id: uid(), t: Date.now(), season: S.season, lat: pos[0], lng: pos[1], standId: sid, ...c,
+      note: b.querySelector("[name=note]").value.trim(), wx: wxSnap(pos) });
+    wxFill(S.sightings[S.sightings.length - 1], pos);
+    save(); closeSheet(); renderSightings(); if (curView === "wx") renderWx(); toast("Sighting saved");
+  };
+}
+function patternsHtml() {
+  const rows = [];
+  S.sightings.forEach(x => { if (x.wx) rows.push({ w: Math.max(1, (x.bucks || 0) + (x.does || 0) + (x.unk || 0)), wx: x.wx, t: x.t }); });
+  S.deer.forEach(d => { if (d.wx) rows.push({ w: 1, wx: d.wx, t: d.shotAt || d.created }); });
+  if (rows.length < 5) return `<p class="sub">Tap “Deer seen” whenever you see deer from the stand. After 5 or more, this shows the wind, pressure, temperature and time of day your deer actually move in. ${rows.length ? `(${rows.length} so far)` : ""}</p>`;
+  const group = (f) => { const m = {}; let tot = 0; rows.forEach(r => { const k = f(r); if (k == null) return; m[k] = (m[k] || 0) + r.w; tot += r.w; }); return { m, tot }; };
+  const block = (title, g, order) => {
+    const keys = (order || Object.keys(g.m)).filter(k => g.m[k]); if (!keys.length) return "";
+    const max = Math.max(...keys.map(k => g.m[k]));
+    return `<p class="sub" style="margin-top:10px"><b>${title}</b></p><div class="bars">${keys.map(k => `<div class="b"><span>${esc(k)}</span><i style="width:${Math.round(g.m[k] / max * 60) + 4}%"></i><small>${Math.round(g.m[k] / g.tot * 100)}%</small></div>`).join("")}</div>`;
+  };
+  const tod = r => { const hh = new Date(r.t).getHours(); return hh < 5 || hh >= 20 ? "Night" : hh < 10 ? "Morning" : hh < 15 ? "Midday" : "Evening"; };
+  return block("Wind direction", group(r => r.wx.dir != null ? Weather.card8(r.wx.dir) : null), Weather.CARD)
+    + block("Pressure", group(r => r.wx.trend ? r.wx.trend.replace(" fast", "") : null), ["rising", "steady", "falling"])
+    + block("Temperature vs the day before", group(r => r.wx.dT == null ? null : r.wx.dT <= -3 ? "Colder" : r.wx.dT >= 3 ? "Warmer" : "About same"), ["Colder", "About same", "Warmer"])
+    + block("Time of day", group(tod), ["Morning", "Midday", "Evening", "Night"])
+    + `<p class="sub">These count sightings, not hours you sat, so a wind you hunt a lot will look better than it is.</p>`;
+}
+
+/* radar & clouds on the map */
+const RADAR_FRAMES = ["m55m", "m50m", "m45m", "m40m", "m35m", "m30m", "m25m", "m20m", "m15m", "m10m", "m05m", ""];
+let radar = null, clouds = null;
+function radarOn() {
+  if (radar) return;
+  radar = { idx: RADAR_FRAMES.length - 1, timer: 0, layers: RADAR_FRAMES.map(f => L.tileLayer(
+    `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913${f ? "-" + f : ""}/{z}/{x}/{y}.png?_=${Math.floor(Date.now() / 300000)}`,
+    { opacity: 0, maxNativeZoom: 10, maxZoom: 21, zIndex: 450, attribution: "Radar: NOAA NEXRAD via Iowa Environmental Mesonet" }).addTo(map)) };
+  S.settings.radar = true; save();
+  $("#radarBar").classList.remove("hidden");
+  radarShow(radar.idx);
+}
+function radarShow(i) {
+  if (!radar) return;
+  radar.idx = i; radar.layers.forEach((l, j) => l.setOpacity(j === i ? 0.7 : 0));
+  const f = RADAR_FRAMES[i]; $("#radarTime").textContent = f ? `−${parseInt(f.slice(1), 10)} min` : "Now";
+  $("#radarSlider").value = i;
+}
+function radarOff() {
+  if (!radar) return;
+  clearInterval(radar.timer); radar.layers.forEach(l => map.removeLayer(l)); radar = null;
+  S.settings.radar = false; save();
+  $("#radarBar").classList.add("hidden"); $("#radarPlay").textContent = "▶";
+}
+$("#radarSlider").oninput = e => { if (radar) { clearInterval(radar.timer); radar.timer = 0; $("#radarPlay").textContent = "▶"; radarShow(+e.target.value); } };
+$("#radarPlay").onclick = () => {
+  if (!radar) return;
+  if (radar.timer) { clearInterval(radar.timer); radar.timer = 0; $("#radarPlay").textContent = "▶"; return; }
+  $("#radarPlay").textContent = "❚❚";
+  radar.timer = setInterval(() => radarShow((radar.idx + 1) % RADAR_FRAMES.length), 650);
+};
+$("#radarClose").onclick = radarOff;
+function cloudsToggle() {
+  if (clouds) { map.removeLayer(clouds); clouds = null; S.settings.clouds = false; save(); return; }
+  const now = new Date(), d = new Date(now.getTime() - (now.getUTCHours() < 20 ? 86400000 : 0));
+  const date = d.toISOString().slice(0, 10);
+  clouds = L.tileLayer(`https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${date}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`,
+    { opacity: 0.75, maxNativeZoom: 9, maxZoom: 21, zIndex: 440, attribution: `Satellite ${date}: NASA GIBS / MODIS Terra` }).addTo(map);
+  S.settings.clouds = true; save();
+  toast(`Satellite clouds from ${date}. Radar shows rain and snow right now.`);
+}
+
+/* Android: background hunting alerts (cold fronts, right wind at a stand, storms) */
+function syncAlerts() {
+  if (!Android || !Android.setAlerts) return;
+  const loc = wxLocLL() || (wx ? { ll: [wx.lat, wx.lng], name: wx.name || "" } : null);
+  Android.setAlerts(JSON.stringify({
+    enabled: !!S.settings.alerts, lat: loc ? loc.ll[0] : null, lng: loc ? loc.ll[1] : null, name: loc ? loc.name : "",
+    metric: !!S.settings.metric, legalBefore: +S.settings.legalBefore || 0, legalAfter: +S.settings.legalAfter || 0,
+    stands: S.places.filter(p => p.kind === "stand" && (p.winds || []).length).map(p => ({ name: placeName(p), lat: p.lat, lng: p.lng, winds: p.winds }))
+  }));
+}
+
 /* ---------------- views ---------------- */
 let curView = "map";
 function showView(v) {
@@ -837,6 +1291,7 @@ function showView(v) {
   if (v === "map") setTimeout(() => map.invalidateSize(), 0);
   if (v === "cam") startCam();
   if (v === "deer") renderDeerList();
+  if (v === "wx") { renderWxLoc(); renderWx(); if (!wx || Date.now() - wx.fetched > 30 * 60000 || wxKeyNow() !== wxKey) loadWx(); }
   if (v === "places") renderPlaceList();
   if (v === "more") renderSettings();
   updateAwake();
@@ -848,7 +1303,8 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function renderAll() {
-  renderSeasons(); renderPlaces(); renderDeer(); updatePill();
+  renderSeasons(); renderPlaces(); renderDeer(); renderSightings(); updatePill();
+  if (curView === "wx") { renderWxLoc(); renderWx(); }
   if (curView === "deer") renderDeerList();
   if (curView === "places") renderPlaceList();
   updateRange();
@@ -864,6 +1320,10 @@ window.ldBack = () => {
 };
 
 renderAll(); renderSettings(); updateAwake();
+if (S.settings.radar) radarOn();
+if (S.settings.clouds) { S.settings.clouds = false; cloudsToggle(); }
+if (S.wxLoc !== "gps" || fix) loadWx(); else { const c = (() => { const l = wxLocLL(); return l && Weather.cached(l.ll[0], l.ll[1], !!S.settings.metric); })(); if (c) { wx = c; renderPlaces(); } }
+syncAlerts();
 if ("serviceWorker" in navigator && location.protocol === "https:" && !Android) navigator.serviceWorker.register("sw.js").catch(() => {});
 window.LastDrop = { S, Geo, version: VERSION }; // for debugging
 })();

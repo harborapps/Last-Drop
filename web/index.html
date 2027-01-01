@@ -25,6 +25,12 @@
       <button id="tpRec" class="chip">Pause</button>
     </div>
     <div id="gpsMsg" class="gps-msg hidden"></div>
+    <div id="radarBar" class="pill-bar radar-bar hidden">
+      <button id="radarPlay" class="chip" aria-label="Play radar">▶</button>
+      <input id="radarSlider" type="range" min="0" max="11" value="11" aria-label="Radar time">
+      <span id="radarTime">Now</span>
+      <button id="radarClose" class="x" aria-label="Close radar">×</button>
+    </div>
   </div>
 
   <div class="map-fabs">
@@ -120,6 +126,20 @@
   </div>
 </section>
 
+<!-- ============ WEATHER ============ -->
+<section id="view-wx" class="view" aria-label="Weather">
+  <header class="page-head">
+    <h1>Weather</h1>
+    <div class="wx-loc">
+      <select id="wxLoc" aria-label="Weather location"></select>
+      <button id="wxZip" class="chip">+ Zip</button>
+      <button id="wxRefresh" class="chip" aria-label="Refresh">↻</button>
+    </div>
+    <div id="wxUpdated" class="sub"></div>
+  </header>
+  <div id="wxBody"></div>
+</section>
+
 <!-- ============ DEER ============ -->
 <section id="view-deer" class="view" aria-label="Deer">
   <header class="page-head">
@@ -168,6 +188,31 @@
     <label class="row">Vibrate when blood is spotted
       <input type="checkbox" id="setVibe">
     </label>
+    <label class="row">Weather units
+      <select id="setMetric"><option value="0">°F, mph, inches</option><option value="1">°C, km/h, mm</option></select>
+    </label>
+    <label class="row">Legal light before sunrise (min)
+      <input type="number" id="setLegalB" min="0" max="90" step="5" style="width:80px">
+    </label>
+    <label class="row">Legal light after sunset (min)
+      <input type="number" id="setLegalA" min="0" max="90" step="5" style="width:80px">
+    </label>
+    <label class="row">Peak rut in your area
+      <span><select id="setRutM"></select> <select id="setRutD"></select></span>
+    </label>
+    <label class="row">Movement forecast for
+      <select id="setSpecies"></select>
+    </label>
+    <label class="row">Include moon / solunar times in the score
+      <input type="checkbox" id="setMoon">
+    </label>
+    <label class="row">Show scent cones from stands
+      <input type="checkbox" id="setScent">
+    </label>
+    <label class="row hidden" id="rowAlerts">Hunting alerts (cold fronts, right wind, storms)
+      <input type="checkbox" id="setAlerts">
+    </label>
+    <p class="sub">Shooting hours differ by state and species: set the legal light to match your state's hunting guide. Peak rut is around mid-November across most of the North; set your own date for the South.</p>
     <label class="row">Record a GPS point every
       <select id="setStep"><option value="2">2 m</option><option value="3">3 m</option><option value="5">5 m</option><option value="10">10 m</option></select>
     </label>
@@ -192,6 +237,10 @@
       <p>It measures straight-line distance between two map points, as good as your GPS (often 3–10 m in the woods). It is for planning and finding where a deer stood, not for setting your sight pin. Use a real range finder for the shot.</p></details>
     <details><summary>Where is my data?</summary>
       <p>Only on this device. No account, no server. Map tiles come from OpenStreetMap and other map servers, which see which area you look at, nothing else.</p></details>
+    <details><summary>How is the movement forecast worked out?</summary>
+      <p>It scores each hour from things hunters and biologists broadly agree on: dawn and dusk, cold snaps, pressure climbing after a front, the hours right before and after a storm, wind, heat, fog, overcast skies and the rut. Tap any hour to see exactly why it scored what it did. Moon and solunar effects are debated, so they only count a little (and you can turn them off). Your own sightings log will teach you more than any rule.</p></details>
+    <details><summary>Where does the weather come from?</summary>
+      <p>Forecasts from Open-Meteo (national weather models), alerts from the US National Weather Service, radar from NOAA NEXRAD through the Iowa Environmental Mesonet (US only, last hour), satellite clouds from NASA (one image a day), sun and moon times calculated on your phone. The last forecast is saved, so it still shows with no signal.</p></details>
     <details><summary>When should I call a tracking dog?</summary>
       <p>When the trail goes dry, or for gut and liver hits where pushing the deer loses it. Back out, mark the last blood, and call a dog handler. A dog finds deer that no app can.</p></details>
     <p class="links"><a href="https://harborapps.github.io/Harbor/" target="_blank" rel="noopener">More apps on Harbor</a> · <a href="https://github.com/harborapps/Last-Drop" target="_blank" rel="noopener">Source</a></p>
@@ -203,6 +252,7 @@
 <nav class="tabs" role="tablist">
   <button class="tab active" data-view="map"><svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg>Map</button>
   <button class="tab" data-view="cam"><svg viewBox="0 0 24 24"><path d="M12 3s-6 7-6 11a6 6 0 0 0 12 0c0-4-6-11-6-11z"/></svg>Blood Cam</button>
+  <button class="tab" data-view="wx"><svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .5-8 6 6 0 0 0-11.4 1.6A3.2 3.2 0 0 0 7 18z"/><path d="M8 21l1-1.5M12 21l1-1.5M16 21l1-1.5"/></svg>Weather</button>
   <button class="tab" data-view="deer"><svg viewBox="0 0 24 24"><path d="M7 3v4l3 3M17 3v4l-3 3M10 10h4l2 4-4 7-4-7z"/></svg>Deer</button>
   <button class="tab" data-view="places"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="9" r="2.5"/></svg>Places</button>
   <button class="tab" data-view="more"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More</button>
@@ -215,6 +265,8 @@
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="geo.js"></script>
+<script src="vendor/suncalc/suncalc.js"></script>
+<script src="weather.js"></script>
 <script src="bloodcam.js"></script>
 <script src="app.js"></script>
 </body>
